@@ -2,11 +2,13 @@
 ;; raco mod -- per-project Racket dependencies with Minimal Version Selection,
 ;; driven only by info.rkt.
 (require racket/match
+         racket/string
          racket/system
          setup/dirs
          "private/mvs.rkt"
          "private/project.rkt"
-         "private/pkginfo.rkt")
+         "private/pkginfo.rkt"
+         "private/shell.rkt")
 
 (define usage #<<EOF
 usage: raco mod <command> [args]
@@ -16,7 +18,8 @@ usage: raco mod <command> [args]
   list                 print the build list
   graph                print the requirement graph
   why pkg              show the requirement chain that selects pkg's version
-  env                  print environment settings for this project
+  env [--sh|--fish]    print environment settings for this project (default: from $SHELL)
+  direnv               print the direnv function behind `use raco mod` in .envrc
   exec cmd args ...    sync, then run cmd inside this project's environment
   drracket args ...    sync, then run DrRacket in this project, keeping user-scope tools
   clean [-n]           delete cached packages and compiled code no project uses (-n: only list)
@@ -66,12 +69,15 @@ EOF
              (if dry? "would free" "freed") (length removed) (if (= 1 (length removed)) "y" "ies")
              (real->decimal-string (/ bytes 1048576.0) 1)
              (length live) (if (= 1 (length live)) "" "s"))]
-    [(list "env")
-     (define fish? (regexp-match? #rx"fish" (or (getenv "SHELL") "")))
-     (for ([kv (project-env (find-project-root))])
-       (if fish?
-           (printf "set -gx ~a ~s;\n" (car kv) (cdr kv))
-           (printf "export ~a=~s\n" (car kv) (cdr kv))))]
+    [(list "env" flags ...)
+     (define shell
+       (match flags
+         ['() (shell-from-env)]
+         [(list "--sh") 'sh]
+         [(list "--fish") 'fish]
+         [_ (error 'raco-mod "env: expected --sh or --fish, got ~a" (string-join flags " "))]))
+     (for-each displayln (env-assignments (project-env (find-project-root)) shell))]
+    [(list "direnv") (display direnv-library)]
     [(list "exec" cmd args ...)
      (define root (find-project-root))
      (sync! root)
