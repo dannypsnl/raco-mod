@@ -31,7 +31,11 @@
  @row[@cmd{list} @elem{print the build list}]
  @row[@cmd{graph} @elem{print the requirement graph}]
  @row[@cmd{why pkg} @elem{show the requirement chain that selects @exec{pkg}'s version}]
- @row[@cmd{env} @elem{print this project's environment variables (fish or sh)}]
+ @row[@cmd{env [--sh|--fish]}
+      @elem{print this project's environment variables, for the shell named by
+            @envvar{SHELL} unless one is given}]
+ @row[@cmd{direnv} @elem{print the direnv function behind @tt{use raco mod}
+                         (see @secref["direnv"])}]
  @row[@cmd{exec cmd args ...} @elem{sync, then run @exec{cmd} in the project's environment}]
  @row[@cmd{drracket args ...}
       @elem{sync, then run DrRacket in the project's environment, keeping
@@ -215,6 +219,34 @@ can be cloned again.
 @exec{clean} never runs on its own. An archive's older versions exist only in
 this cache, so deleting one cannot be undone; use @exec{raco mod clean -n} to
 see what would go first.
+
+@; ------------------------------------------------------------------------
+@section[#:tag "direnv"]{Editors and direnv}
+
+Editors, language servers, and terminals that load a project's environment
+through @hyperlink["https://direnv.net"]{direnv} see the project's
+dependencies without @exec{exec}. Install the function once:
+
+@commandline{mkdir -p ~/.config/direnv/lib}
+@commandline{raco mod direnv > ~/.config/direnv/lib/raco-mod.sh}
+
+then write one line in the @filepath{.envrc} of the project root, next to
+@filepath{info.rkt}, and run @exec{direnv allow}:
+
+@verbatim|{
+use raco mod
+}|
+
+It sets the variables @exec{env --sh} prints, and reloads when
+@filepath{info.rkt} or @filepath{info.sum} changes. Before the first
+@exec{sync} it sets nothing and asks for one: without @filepath{.rkt/addon},
+the environment would hide user-scope packages without providing the build
+list.
+
+The variables hide user-scope packages from every program started in the
+project, including the editor's tools. A tool that needs its own packages,
+such as @tt{racket-langserver}, should therefore be installed in installation
+scope (@exec{raco pkg install -i}).
 
 @; ------------------------------------------------------------------------
 @section[#:tag "limitations"]{Limitations}
