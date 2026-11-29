@@ -5,7 +5,7 @@ Per-project Racket dependencies, resolved with Go's [Minimal Version Selection](
 ## Installation
 
 ```sh
-raco pkg install --auto raco-mod
+raco pkg install -i --link --auto raco-mod
 ```
 
 ## Usage
