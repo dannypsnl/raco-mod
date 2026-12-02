@@ -1,6 +1,4 @@
 #lang racket/base
-;; racket warm.rkt <root> <log-file>, module paths on stdin: sync's warm build,
-;; run in the project's environment. Modules that fail are listed in <log-file>.
 (require racket/future racket/string racket/list racket/path setup/parallel-build)
 
 (define (log fmt . args) (eprintf "raco mod: ~a\n" (apply format fmt args)))
@@ -16,7 +14,7 @@
     (when tty?
       (define line
         (format "raco mod: [~a/~a] ~a" finished total
-                (find-relative-path root path)))
+                (find-relative-path root (simple-form-path path))))
       (eprintf "\r\e[K~a"
                (if (> (string-length line) (sub1 width)) (substring line 0 (sub1 width)) line))))
   (unless tty? (log "compiling ~a modules with ~a workers" total jobs))
@@ -44,14 +42,13 @@
      (log "compiled ~a project modules and their dependencies in ~as; ~a failed, see ~a"
           (- total (length skipped)) secs (length skipped) log-file)]))
 
-;; the error itself, without the stack traces
 (define (without-context msg)
   (string-join (takef (string-split (format "~a" msg) "\n")
                       (λ (l) (not (regexp-match? #rx"^ *(compilation )?context[.][.][.]:" l))))
                "\n"))
 
 (module+ main
-  (define root (string->path (vector-ref (current-command-line-arguments) 0)))
+  (define root (simple-form-path (vector-ref (current-command-line-arguments) 0)))
   (define log-file (vector-ref (current-command-line-arguments) 1))
   (define files
     (for/list ([l (in-lines (current-input-port))] #:unless (string=? l "")) (string->path l)))
