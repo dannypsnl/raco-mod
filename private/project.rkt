@@ -1,8 +1,4 @@
 #lang racket/base
-;; Project operations. The only input is the root info.rkt:
-;;   deps / build-deps with #:version   MVS requirements (minimums)
-;;   mod-replace                        local overrides
-;; info.sum is generated output: the id, time and content hash of each version.
 (require racket/list racket/match racket/file racket/string racket/set
          version/utils file/sha1 racket/system racket/runtime-path compiler/find-exe
          "mvs.rkt" "fetch.rkt" "pkginfo.rkt" "infoedit.rkt" "atomic.rkt")
@@ -17,7 +13,6 @@
 
 (define (log fmt . args) (eprintf "raco mod: ~a\n" (apply format fmt args)))
 
-;; The nearest directory with info.sum, else the nearest with info.rkt.
 (define (find-project-root [dir (current-directory)])
   (define (up pred)
     (let loop ([d (simplify-path (path->complete-path dir))])
@@ -28,12 +23,6 @@
       (up (λ (d) (file-exists? (build-path d "info.rkt"))))
       (error 'raco-mod "no info.rkt found")))
 
-;; ---------------------------------------------------------------- info.sum
-
-;; One line per package version: name ver id time h1.
-;; The time is when that content was made; it decides the implicit minimums
-;; of the package's own dependencies, so it is pinned along with the content.
-;; (cons name ver) -> (pin id time h1)
 (struct pin (id time h1) #:prefab)
 
 (define (read-sum root)
@@ -56,10 +45,6 @@
       (format "~a ~a ~a ~a ~a\n" (car k) (cdr k) id t h)))
   (write-atomically (apply string-append lines) (sum-path root) #:display? #t))
 
-;; ---------------------------------------------------------------- build list
-
-;; dirs : name -> source dir of the selected version
-;; sums : (cons name ver) -> pin, every visited non-replaced node
 (struct build (root res dirs sums))
 
 (define (load-build root)
@@ -80,7 +65,6 @@
        (hash-set! sums (cons name v)
                   (pin id (if known (pin-time known) (version-time name v)) h1))
        dir]))
-  ;; the version info.sum selected last time: the highest one it records
   (define (pinned-version name)
     (for/fold ([best #f]) ([k (in-hash-keys old-sums)] #:when (equal? (car k) name))
       (if (or (not best) (version<? best (cdr k))) (cdr k) best)))
@@ -116,8 +100,6 @@
     (for/hash ([(n v) (in-hash (result-selected res))]) (values n (dir-of n v))))
   (build root res dirs sums))
 
-;; Installation packages are not selected by MVS, but their floors must hold.
-;; Returns #t so the edge is dropped.
 (define (check-std! d from)
   (match-define (cons name floor) d)
   (define have (std-version name))
@@ -141,9 +123,6 @@
   (string-join (for/list ([n p]) (if (eq? n 'root) "info.rkt" (format "~a@~a" (car n) (cdr n))))
                " -> "))
 
-;; ---------------------------------------------------------------- commands
-
-;; Compute the build list, record info.sum, and materialize .rkt/ links.
 (define (sync! root)
   (define b (load-build root))
   (for ([d (pkg-deps root)] #:unless (or (cdr d) (std-pkg? (car d))))
@@ -202,16 +181,7 @@
                  (for/and ([n (in-list as)]) (same-content? (build-path a n) (build-path b n))))))]
     [else #f]))
 
-;; ---------------------------------------------------------------- shared .zo
-
-;; Compiled code is shared between projects through the cache:
-;;   <project>/.rkt/compiled/<rerooted package dir>  ->  <cache>/zo/<key>
-;; where key covers the package's exact content, the keys of everything it
-;; depends on, and the Racket installation. Projects that select the same
-;; versions therefore compile each package once. CM still validates every
-;; .zo by SHA1, so a shared directory can never make a build incorrect.
-;; Not shared: mod-replace'd packages (mutable), anything depending on them,
-;; and dependency cycles.
+;; CM still validates every .zo by SHA1, so a shared directory can never make a build incorrect.
 (define (installation-id)
   (define dep (build-path (collection-path "racket") "compiled" "base_rkt.dep"))
   (list (version) (system-type 'vm) (system-type 'target-machine)
@@ -226,7 +196,7 @@
   (define keys (make-hash))
   (define (key-of n)
     (match (hash-ref keys n 'none)
-      ['pending #f] ; a cycle
+      ['pending #f]
       ['none
        (hash-set! keys n 'pending)
        (define v (hash-ref sel n))
@@ -243,7 +213,6 @@
       [k k]))
   (for/hash ([n (in-hash-keys sel)]) (values n (key-of n))))
 
-;; -> number of packages sharing
 (define (share-compiled! root b)
   (register-project! root)
   (define croot (build-path (state-dir root) "compiled"))
@@ -251,7 +220,6 @@
   (define links
     (for/hash ([(n k) (in-hash keys)] #:when k)
       (values (reroot-path (hash-ref (build-dirs b) n) croot) #t)))
-  ;; links for packages no longer in the build list
   (when (directory-exists? croot)
     (for ([p (in-directory croot (λ (p) (not (link-exists? p))))]
           #:when (and (link-exists? p) (not (hash-ref links p #f))))
@@ -271,17 +239,9 @@
          (make-file-or-directory-link target link))
        1]
       [else
-       ;; compile locally; drop a link left from an earlier build list
        (when (link-exists? link) (delete-file link))
        0])))
 
-;; ---------------------------------------------------------------- warm build
-
-;; Compile the project's modules in parallel once per build list, instead of
-;; module by module on first use. CM compiles the dependency modules they
-;; require, which leaves out dependencies' tests and docs: those need the
-;; dependencies' build-deps, which are not in the build list.
-;; The stamp changes whenever compiled-keys do.
 (define (warm-build! root b)
   (define keys (compiled-keys root b))
   (define stamp
@@ -293,18 +253,13 @@
     (define env (environment-variables-copy (current-environment-variables)))
     (for ([kv (project-env root)])
       (environment-variables-set! env (string->bytes/utf-8 (car kv)) (string->bytes/utf-8 (cdr kv))))
-    ;; a child process, so collections resolve through the project's links
     (parameterize ([current-environment-variables env]
                    [current-input-port
                     (open-input-string (string-join (map path->string files) "\n"))])
       (system* (find-exe) warm-rkt (path->string root)
                (path->string (build-path (state-dir root) "build.log"))))
-    ;; even after failures: CM retries those on demand and reports them there
     (write-atomically stamp stamp-file #:display? #t)))
 
-;; specs : (listof "name" | "name@ver" | "name@latest" | "name@none")
-;; Edits #:version in info.rkt deps, then syncs. If anything fails, info.rkt
-;; and info.sum are left as they were.
 (define (get! root specs)
   (define info-file (build-path root "info.rkt"))
   (define saved-info (file->string info-file))
@@ -348,8 +303,6 @@
     (match r
       [(cons name #f) (log "removed ~a" name)]
       [(cons name v) (log "~a #:version ~a" name v)]))
-  ;; re-pin what was asked for: its current content may have moved on
-  ;; (the latest commit of a version, or a republished archive)
   (define named (map car resolved))
   (write-sum! root (for/hash ([(k v) (in-hash (read-sum root))] #:unless (member (car k) named))
                      (values k v)))
@@ -362,10 +315,6 @@
       (log "note: asked for ~a ~a but MVS selected ~a: ~a" name v sel (path->arrow (why res name)))))
   b)
 
-;; ---------------------------------------------------------------- clean
-
-;; The cache cannot see who uses a zo/<key> directory, so every synced
-;; project registers itself; `clean` keeps what registered projects link to.
 (define (projects-file) (build-path (cache-root) "projects.rktd"))
 
 (define (registered-projects)
@@ -379,10 +328,6 @@
   (define ps (registered-projects))
   (unless (member root ps) (write-projects! (cons root ps))))
 
-;; Remove everything no registered project uses: shared compiled code they
-;; do not link to, and packages, downloads and mirrors their info.sum does
-;; not name. Projects that are gone are forgotten. dry-run? only reports.
-;; -> (values removed-paths bytes live-projects)
 (define (clean! #:dry-run? [dry-run? #f])
   (define zo (simplify-path (build-path (cache-root) "zo")))
   (define live (filter (λ (p) (directory-exists? (state-dir p))) (registered-projects)))
@@ -416,11 +361,6 @@
         ;; be a relative directory named "same"
         (cons "PLTCOMPILEDROOTS" (string-append (path->string (build-path st "compiled")) ":"))))
 
-;; DrRacket's tools are usually user-scope packages, which project-env hides.
-;; For DrRacket, a second addon dir links the build list first and then the
-;; globally installed user-scope packages, minus those the build list already
-;; provides. `raco setup` found their tools; its info cache is copied over so
-;; DrRacket finds them too.
 (define (drracket-env! root b #:user-addon [user-addon (find-system-path 'addon-dir)])
   (define st (state-dir root))
   (define proj (build-path st "addon" (version)))
@@ -464,7 +404,6 @@
   (list (cons "PLTADDONDIR" (path->string (build-path st "drracket")))
         (assoc "PLTCOMPILEDROOTS" (project-env root))))
 
-;; End to end, offline: local git repos behind a directory catalog.
 (module+ test
   (require rackunit racket/system racket/format setup/dirs file/zip file/sha1
            setup/pack net/uri-codec racket/tcp racket/port)
@@ -489,7 +428,6 @@
     (unless ok? (error 'git "~a" out))
     (string-trim out))
   (define (bin n) (build-path (find-console-bin-dir) n))
-  ;; run a Racket tool inside the app's isolated environment
   (define (in-dir dir tool . args)
     (define-values (ok? out) (run (bin tool) dir args #:env (project-env dir)))
     (if ok? (string-trim out) (error tool "~a" out)))
@@ -501,7 +439,6 @@
                             (regexp-match? (regexp (string-append "/" pkg "@[^/]*$")) (path->string p))))
       (resolve-path p)))
 
-  ;; a minimal HTTP/1.0 file server for dir-url and archive sources
   (define (serve-dir! dir)
     (define l (tcp-listen 0 64 #t "127.0.0.1"))
     (define-values (_a port _b _c) (tcp-addresses l #t))
@@ -525,7 +462,6 @@
               (close-input-port in)))
           (loop))))
     port)
-  ;; call a project operation, returning its log output
   (define (logged thunk)
     (define e (open-output-string))
     (parameterize ([current-error-port e]) (thunk))
@@ -537,7 +473,6 @@
     (git (repo n) "init" "-q" "-b" "main")
     (write! (build-path W "catalog" "pkg" n)
             (format "~s" (hash 'source (format "file://~a" (path->string (repo n)))))))
-  ;; t : the commit time, which decides what an unversioned dep resolves to
   (define (commit! n msg t)
     (git (repo n) "add" "-A")
     (define date (format "@~a +0000" t))
@@ -559,32 +494,27 @@
       (putenv "RACO_MOD_CACHE" (path->string (build-path W "cache")))
       (putenv "RACO_MOD_CATALOGS" (format "file://~a" (path->string (build-path W "catalog")))))
     (λ ()
-      ;; c-lib: 1.0@1000 1.1@2000 1.2@3000 (+ a docs-only commit @3500) 1.3@5000
       (mkpkg! "c-lib")
       (for ([v '("1.0" "1.1" "1.2")] [t '(1000 2000 3000)])
         (info! "c-lib" "c" v '("base")) (c-main! (repo "c-lib") v) (commit! "c-lib" (~a "c " v) t))
       (write! (build-path (repo "c-lib") "README") "readme") (commit! "c-lib" "docs only" 3500)
       (info! "c-lib" "c" "1.3" '("base")) (c-main! (repo "c-lib") "1.3") (commit! "c-lib" "c 1.3" 5000)
-      ;; a-lib 1.0 needs c >= 1.0, a-lib 1.1 needs c >= 1.1
       (mkpkg! "a-lib")
       (info! "a-lib" "a" "1.0" '("base" ("c-lib" #:version "1.0")))
       (write! (build-path (repo "a-lib") "main.rkt")
               "#lang racket/base\n(require c)\n(provide a)\n(define a (string-append \"a+\" c-version))\n")
       (commit! "a-lib" "a 1.0" 1500)
       (info! "a-lib" "a" "1.1" '("base" ("c-lib" #:version "1.1"))) (commit! "a-lib" "a 1.1" 2500)
-      ;; b-lib 0.5 needs c >= 1.2
       (mkpkg! "b-lib")
       (info! "b-lib" "b" "0.5" '("base" ("c-lib" #:version "1.2")))
       (write! (build-path (repo "b-lib") "main.rkt") "#lang racket/base\n(provide b)\n(define b \"b\")\n")
       (commit! "b-lib" "b 0.5" 3600)
-      ;; k-lib@2100 depends on c-lib without a version; l-lib@3200 with a stale floor
       (mkpkg! "k-lib")
       (info! "k-lib" "k" "1.0" '("base" "c-lib"))
       (commit! "k-lib" "k" 2100)
       (mkpkg! "l-lib")
       (info! "l-lib" "l" "1.0" '("base" ("c-lib" #:version "1.0")))
       (commit! "l-lib" "l" 3200)
-      ;; the app: only info.rkt
       (write! (build-path app "info.rkt")
               (string-append "#lang info\n(define collection \"app\")\n;; dependencies\n"
                              "(define deps '(\"base\"\n               (\"a-lib\" #:version \"1.0\")\n"
@@ -605,7 +535,6 @@
         (define s1 (file->string stamp))
         (logged (λ () (sync! app)))
         (check-equal? (file->string stamp) s1)
-        ;; still runnable from the shared .zo the warm build produced
         (check-equal? (in-app "racket" "main.rkt") "a+1.2 b c=1.2"))
 
       (test-case "a dependency's minimum is at least what was current when it was committed"
@@ -630,7 +559,6 @@
                       '())
         (check-true (for/or ([p (in-directory (build-path app ".rkt" "compiled"))])
                       (regexp-match? #rx"c-lib@1[.]2[+][0-9a-f]+/compiled/main_rkt[.]zo$" (path->string p))))
-        ;; the installation's own .zo files are reused, not recompiled per project
         (check-false (for/or ([p (in-directory (build-path app ".rkt" "compiled"))])
                        (regexp-match? #rx"/collects/racket/" (path->string p)))))
 
@@ -643,10 +571,8 @@
         (for ([p '("a-lib" "b-lib" "c-lib")])
           (check-equal? (link-of app2 p) (link-of app p) p))
         (check-regexp-match #rx"/zo/[0-9a-f]+$" (path->string (link-of app2 "c-lib")))
-        ;; everything was compiled by the first project already
         (check-false (regexp-match? #rx"-lib@" (in-dir app2 "raco" "make" "-v" "main.rkt")))
         (check-equal? (in-dir app2 "racket" "main.rkt") "a+1.2 b c=1.2")
-        ;; a different c-lib changes c's key and the keys of everything above it
         (logged (λ () (get! app2 '("c-lib@1.3"))))
         (check-not-equal? (link-of app2 "c-lib") (link-of app "c-lib"))
         (check-not-equal? (link-of app2 "a-lib") (link-of app "a-lib"))
@@ -655,7 +581,6 @@
       (test-case "clean removes compiled code no project links to"
         (define junk (build-path W "cache" "zo" "0000junk"))
         (write! (build-path junk "compiled" "x_rkt.zo") "junk")
-        ;; a project that was deleted, with code only it used
         (define gone (build-path W "app3"))
         (make-directory* gone)
         (write! (build-path gone "info.rkt") "#lang info\n(define deps '(\"base\" \"k-lib\"))\n")
@@ -666,22 +591,19 @@
         (define-values (dry _b1 _l1) (clean! #:dry-run? #t))
         (check-true (directory-exists? junk))
         (define-values (removed bytes live) (clean!))
-        ;; also what earlier tests dropped from app's build list (k-lib, l-lib)
         (check-not-false (member junk removed))
         (check-not-false (member k-zo removed))
         (check-equal? dry removed)
         (check-true (positive? bytes))
         (check-false (member gone live))
         (check-false (directory-exists? junk))
-        ;; k-lib's package, its mirror, and e-lib's archive versions are unused too
         (define (cached sub rx)
           (for/list ([e (directory-list (build-path W "cache" sub))]
                      #:when (regexp-match? rx (path->string e)))
             e))
         (check-equal? (cached "pkg" #rx"^k-lib@") '())
         (check-not-equal? (cached "pkg" #rx"^c-lib@1[.]2[+]") '())
-        (check-equal? (length (cached "vcs" #rx"")) 3) ; a-lib b-lib c-lib
-        ;; everything the remaining projects use survives, and still runs
+        (check-equal? (length (cached "vcs" #rx"")) 3)
         (for* ([p (list app (build-path W "app2"))] [pkg '("a-lib" "b-lib" "c-lib")])
           (check-true (directory-exists? (link-of p pkg)) (format "~a ~a" p pkg)))
         (check-equal? (in-dir (build-path W "app2") "racket" "main.rkt") "a+1.3 b c=1.3"))
@@ -709,7 +631,6 @@
           (define-values (ok? out) (run (bin "racket") app args #:env env))
           (if ok? (string-trim out) (error 'racket "~a" out)))
         (check-equal? (dr "-l" "racket/base" "-l" "t-tool") "tool")
-        ;; the user's c-lib is skipped: the build list provides c-lib
         (check-equal? (dr "-l" "racket/base" "-l" "c" "-e" "(display c-version)")
                       (in-app "racket" "-l" "racket/base" "-l" "c" "-e" "(display c-version)"))
         (check-equal? (dr "-l" "racket/base" "-l" "setup/getinfo" "-l" "racket/path" "-e"
@@ -740,8 +661,6 @@
         (check-exn #rx"checksum mismatch for c-lib@1.2" (λ () (logged (λ () (sync! app)))))
         (write! sum good))
 
-      ;; e-lib is published as a zip whose URL always serves the current build;
-      ;; the default source is bogus, the entry for this Racket version is real
       (define (publish-e! ver body)
         (define d (build-path W "e-src"))
         (when (directory-exists? d) (delete-directory/files d))
@@ -778,7 +697,6 @@
       (test-case "zip sources: content that is gone upstream is reported, not guessed"
         (publish-e! "2.1" "e 2.1, rebuilt")
         (define old-cache (getenv "RACO_MOD_CACHE"))
-        ;; a fresh machine with the committed info.sum, pinned to e-lib 2.0
         (dynamic-wind
           (λ () (putenv "RACO_MOD_CACHE" (path->string (build-path W "cache2"))))
           (λ () (check-exn #rx"e-lib@2.0: .* now serves different content.*raco mod get e-lib@latest"
@@ -833,8 +751,6 @@
         (check-exn #rx"HTTP 404" (λ () (logged (λ () (get! app '("h-lib")))))))
 
       (test-case "info.sum pins content times, so a refreshed index changes nothing"
-        ;; b-lib gets a new commit at 9000 without a version bump; c 1.3 was
-        ;; current then, so b-lib's implicit minimum for c would move to 1.3
         (write! (build-path (repo "b-lib") "main.rkt")
                 "#lang racket/base\n(provide b)\n(define b \"b2\")\n")
         (commit! "b-lib" "b 0.5, later" 9000)
@@ -842,7 +758,6 @@
         (logged (λ () (sync! app)))
         (check-equal? (hash-ref (selected) "c-lib") "1.2")
         (check-regexp-match #rx"\nb-lib 0[.]5 [0-9a-f]+ 3600 h1:" (file->string (build-path app "info.sum")))
-        ;; re-pinning b-lib takes the new commit and its time
         (logged (λ () (get! app '("b-lib@latest"))))
         (check-regexp-match #rx"\nb-lib 0[.]5 [0-9a-f]+ 9000 h1:" (file->string (build-path app "info.sum")))
         (check-equal? (hash-ref (selected) "c-lib") "1.3"))
