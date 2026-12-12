@@ -35,11 +35,11 @@
   (cond
     [(null? skipped)
      (when (file-exists? log-file) (delete-file log-file))
-     (log "compiled ~a project modules and their dependencies in ~as" total secs)]
+     (log "compiled ~a modules in ~as" total secs)]
     [else
      (with-output-to-file log-file #:exists 'truncate/replace
        (λ () (for ([s (reverse skipped)]) (printf "~a\n~a\n\n" (car s) (cdr s)))))
-     (log "compiled ~a project modules and their dependencies in ~as; ~a failed, see ~a"
+     (log "compiled ~a modules in ~as; ~a failed, see ~a"
           (- total (length skipped)) secs (length skipped) log-file)]))
 
 (define (without-context msg)

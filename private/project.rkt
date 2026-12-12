@@ -249,7 +249,10 @@
   (define stamp-file (build-path (state-dir root) "built"))
   (unless (and (file-exists? stamp-file) (equal? (file->string stamp-file) stamp))
     (define suffixes (module-suffixes (cons root (hash-values (build-dirs b)))))
-    (define files (pkg-module-files (dir-name root) root suffixes))
+    (define files
+      (append (pkg-module-files (dir-name root) root suffixes)
+              (append* (for/list ([(n d) (in-hash (build-dirs b))])
+                         (pkg-module-files n d suffixes)))))
     (define env (environment-variables-copy (current-environment-variables)))
     (for ([kv (project-env root)])
       (environment-variables-set! env (string->bytes/utf-8 (car kv)) (string->bytes/utf-8 (cdr kv))))
@@ -773,6 +776,23 @@
         (logged (λ () (sync! app4)))
         (check-equal? (result-selected (build-res (load-build app4))) (make-hash '(("z-lib" . "2.5"))))
         (check-equal? (in-dir app4 "racket" "-l" "racket/base" "-l" "z" "-e" "(display z)") "local z"))
+
+      (test-case "warm build compiles a dependency's modules that are only loaded dynamically"
+        (define app6 (build-path W "app6"))
+        (define lazy (build-path W "lazy-local"))
+        (write! (build-path lazy "info.rkt")
+                "#lang info\n(define collection \"lazy\")\n(define version \"1.0\")\n(define deps '(\"base\"))\n")
+        (write! (build-path lazy "main.rkt")
+                "#lang racket/base\n(require racket/runtime-path)\n(provide v)\n(define-runtime-path impl \"private/impl.rkt\")\n(define (v) (dynamic-require impl 'v))\n")
+        (write! (build-path lazy "private" "impl.rkt") "#lang racket/base\n(provide v)\n(define v \"lazy v\")\n")
+        (write! (build-path app6 "info.rkt")
+                (string-append "#lang info\n(define deps '(\"base\" (\"lazy-lib\" #:version \"1.0\")))\n"
+                               "(define mod-replace '((\"lazy-lib\" \"../lazy-local\")))\n"))
+        (write! (build-path app6 "main.rkt") "#lang racket/base\n(require lazy)\n(display (v))\n")
+        (logged (λ () (sync! app6)))
+        (check-true (file-exists? (build-path (reroot-path lazy (build-path (state-dir app6) "compiled"))
+                                              "private" "compiled" "impl_rkt.zo")))
+        (check-equal? (in-dir app6 "racket" "main.rkt") "lazy v"))
 
       (test-case "foreign libs for this platform are installed where the project's lib search finds them"
         (define app5 (build-path W "app5"))

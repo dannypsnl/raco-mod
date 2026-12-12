@@ -22,8 +22,8 @@
  @row[@bold{Command} @bold{Effect}]
  @row[@cmd{sync}
       @elem{resolve @filepath{info.rkt} deps with MVS, write @filepath{info.sum},
-            link the build list into @filepath{.rkt/}, and compile the project in
-            parallel the first time (later syncs skip this while the build list is
+            link the build list into @filepath{.rkt/}, and compile the project and
+            its build list in parallel the first time (later syncs skip this while the build list is
             unchanged)}]
  @row[@cmd{get pkg[@"@"X.Y|@"@"latest|@"@"none] ...}
       @elem{set @racket[#:version] in the @racket[deps] of @filepath{info.rkt}
@@ -165,14 +165,16 @@ Rhombus packages:
   addon/<version>/links.rktd
   compiled/
   built                   stamp: the build list sync last compiled
-  build.log               project modules that failed to compile
+  build.log               modules that failed to compile
 }|
 
-@exec{sync} compiles the project's modules in parallel the first time, and with
-them every dependency module they require, so the first command in a project
-does not compile them one at a time. Dependencies' own tests and docs are not
-compiled: they need the dependencies' build-deps, which are not in the build
-list. The @filepath{built} stamp records which build list was compiled (it
+@exec{sync} compiles, in parallel the first time, every module of the project
+and of each package in the build list, minus @racket[compile-omit-paths], as
+@exec{raco setup} does. Modules a package only loads with @racket[dynamic-require]
+are compiled too, so the first command in a project does not compile anything
+one module at a time. Dependencies' tests and docs that need the dependencies'
+build-deps, which are not in the build list, fail and are listed in
+@filepath{build.log}. The @filepath{built} stamp records which build list was compiled (it
 hashes the same keys the @filepath{zo/} sharing uses), so an unchanged resync
 skips the compile. Modules that fail are listed in @filepath{build.log}.
 
