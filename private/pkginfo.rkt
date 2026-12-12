@@ -1,9 +1,9 @@
 #lang racket/base
 ;; Reading a package directory's info.rkt: deps, replaces, and what it links.
 (require racket/match racket/list racket/set racket/string racket/path racket/promise
-         setup/getinfo pkg/lib pkg/name compiler/module-suffix)
-(provide pkg-deps pkg-version pkg-replaces pkg-links info-cache-entries pkg-modules pkg-module-files
-         module-suffixes std-pkg? std-version)
+         setup/getinfo setup/matching-platform pkg/lib pkg/name compiler/module-suffix)
+(provide pkg-deps pkg-version pkg-replaces pkg-links info-cache-entries foreign-libs pkg-modules
+         pkg-module-files module-suffixes std-pkg? std-version)
 
 ;; Packages that ship with the Racket installation act like Go's std:
 ;; they are never resolved by MVS.
@@ -59,15 +59,7 @@
     ['use-pkg-name (list (list name d))]
     [(? string? c) (list (list c d))]))
 
-;; -> info-cache.rktd entries for the collections these links.rktd entries
-;;    provide. `raco setup` normally writes this cache; find-relevant-directories
-;;    reads it, e.g. raco looks up `raco-commands` there.
-;;    Entry: (dir-bytes fields (lib "coll/sub") 1 0)
-(define (info-cache-entries links)
-  (define (fields dir)
-    (with-handlers ([exn:fail? (λ (_) '())])
-      (parameterize ([current-namespace (make-base-empty-namespace)])
-        ((dynamic-require (build-path dir "info.rkt") '#%info-domain)))))
+(define (collection-dirs links)
   (define (subdirs dir [omit '()])
     (for/list ([s (in-list (directory-list dir))]
                #:when (directory-exists? (build-path dir s))
@@ -79,9 +71,7 @@
     (define has-info? (file-exists? (build-path dir "info.rkt")))
     (define omit (if has-info? ((info dir) 'compile-omit-paths (λ () '())) '()))
     (append
-      (if has-info?
-          (list (list (path->bytes (simplify-path dir)) (fields dir) (list 'lib coll) 1 0))
-          '())
+      (if has-info? (list (cons (simplify-path dir) coll)) '())
       (if (eq? omit 'all)
           '()
           (append* (for/list ([s (in-list (subdirs dir omit))])
@@ -93,6 +83,22 @@
          (append* (for/list ([s (in-list (subdirs d))])
                     (walk (build-path d s) s)))]
         [(list (? string? c) d) (walk (string->path d) c)]))))
+
+(define (info-cache-entries links)
+  (define (fields dir)
+    (with-handlers ([exn:fail? (λ (_) '())])
+      (parameterize ([current-namespace (make-base-empty-namespace)])
+        ((dynamic-require (build-path dir "info.rkt") '#%info-domain)))))
+  (for/list ([c (in-list (collection-dirs links))])
+    (list (path->bytes (car c)) (fields (car c)) (list 'lib (cdr c)) 1 0)))
+
+(define (foreign-libs links)
+  (for*/list ([c (in-list (collection-dirs links))]
+              [i (in-value (info (car c)))]
+              #:when (matching-platform? (i 'install-platform (λ () #rx"")) #:cross? #t)
+              [lib (in-list (append (i 'copy-foreign-libs (λ () '()))
+                                    (i 'move-foreign-libs (λ () '()))))])
+    (build-path (car c) lib)))
 
 ;; Module file suffixes: the installation's (Racket's own among them), and those that the
 ;; given package directories declare in any of their info.rkt files (Rhombus
@@ -230,6 +236,13 @@
     (check-equal? (sort (pkg-modules "p" single sfx) string<?) '("c/main.rkt" "c/private/x.rkt"))
     (check-equal? (pkg-modules "p" multi sfx) '("data/a.rkt"))
     (for-each delete-directory/files (list single multi)))
+
+  (test-case "foreign libs of collections for this platform"
+    (define here (pkg "#lang info\n(define collection \"c\")\n(define copy-foreign-libs '(\"native\"))\n(define move-foreign-libs '(\"x.so\"))\n"))
+    (define there (pkg "#lang info\n(define collection \"d\")\n(define install-platform #rx\"^no-such-platform$\")\n(define copy-foreign-libs '(\"native\"))\n"))
+    (check-equal? (foreign-libs (list (list "c" (path->string here)) (list "d" (path->string there))))
+                  (list (build-path (simplify-path here) "native") (build-path (simplify-path here) "x.so")))
+    (for-each delete-directory/files (list here there)))
 
   (test-case "mod-replace resolves relative to the package"
     (define d (pkg "#lang info\n(define mod-replace '((\"x\" \"../local-x\")))\n"))

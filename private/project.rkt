@@ -170,12 +170,37 @@
   (make-parent-directory* info-cache)
   (with-output-to-file info-cache #:exists 'truncate/replace
     (λ () (write (info-cache-entries links)) (newline)))
+  (install-foreign-libs! (build-path (state-dir root) "addon" (version) "lib") (foreign-libs links))
   (define gi (build-path (state-dir root) ".gitignore"))
   (unless (file-exists? gi) (display-to-file "*\n" gi))
   (define shared (share-compiled! root b))
   (log "~a packages (~a sharing compiled code)" (hash-count (build-dirs b)) shared)
   (warm-build! root b)
   b)
+
+(define (install-foreign-libs! lib-dir srcs)
+  (define wanted (for/hash ([src (in-list srcs)]) (values (dir-name src) src)))
+  (when (directory-exists? lib-dir)
+    (for ([p (in-list (directory-list lib-dir))] #:unless (hash-ref wanted (path->string p) #f))
+      (delete-directory/files (build-path lib-dir p))))
+  (for ([(name src) (in-hash wanted)])
+    (define dest (build-path lib-dir name))
+    (unless (same-content? src dest)
+      (when (or (file-exists? dest) (directory-exists? dest) (link-exists? dest))
+        (delete-directory/files dest))
+      (make-directory* lib-dir)
+      (if (directory-exists? src) (copy-directory/files src dest) (copy-file src dest)))))
+
+(define (same-content? a b)
+  (cond
+    [(link-exists? b) #f]
+    [(file-exists? a) (and (file-exists? b) (equal? (file->bytes a) (file->bytes b)))]
+    [(directory-exists? a)
+     (and (directory-exists? b)
+          (let ([as (sort (map path->string (directory-list a)) string<?)])
+            (and (equal? as (sort (map path->string (directory-list b)) string<?))
+                 (for/and ([n (in-list as)]) (same-content? (build-path a n) (build-path b n))))))]
+    [else #f]))
 
 ;; ---------------------------------------------------------------- shared .zo
 
@@ -833,6 +858,33 @@
         (logged (λ () (sync! app4)))
         (check-equal? (result-selected (build-res (load-build app4))) (make-hash '(("z-lib" . "2.5"))))
         (check-equal? (in-dir app4 "racket" "-l" "racket/base" "-l" "z" "-e" "(display z)") "local z"))
+
+      (test-case "foreign libs for this platform are installed where the project's lib search finds them"
+        (define app5 (build-path W "app5"))
+        (write! (build-path W "n-local" "info.rkt")
+                "#lang info\n(define collection \"n\")\n(define version \"1.0\")\n(define deps '(\"base\"))\n(define copy-foreign-libs '(\"n-native\"))\n")
+        (write! (build-path W "n-local" "n-native" "lib.txt") "n one")
+        (write! (build-path W "o-local" "info.rkt")
+                "#lang info\n(define collection \"o\")\n(define version \"1.0\")\n(define deps '(\"base\"))\n(define install-platform #rx\"^no-such-platform$\")\n(define copy-foreign-libs '(\"o-native\"))\n")
+        (write! (build-path W "o-local" "o-native" "lib.txt") "o")
+        (define (app5-info! pkgs)
+          (write! (build-path app5 "info.rkt")
+                  (format "#lang info\n(define deps '~s)\n(define mod-replace '~s)\n"
+                          (cons "base" (for/list ([p pkgs]) (list p '#:version "1.0")))
+                          (for/list ([p pkgs]) (list p (format "../~a-local" (substring p 0 1)))))))
+        (define (found f)
+          (in-dir app5 "racket" "-l" "racket/base" "-l" "racket/file" "-l" "setup/dirs" "-e"
+                  (format "(display (for/or ([d (get-lib-search-dirs)]) (let ([p (build-path d ~s)]) (and (file-exists? p) (file->string p)))))" f)))
+        (app5-info! '("n-lib" "o-lib"))
+        (logged (λ () (sync! app5)))
+        (check-equal? (found "n-native/lib.txt") "n one")
+        (check-equal? (found "o-native/lib.txt") "#f")
+        (write! (build-path W "n-local" "n-native" "lib.txt") "n two")
+        (logged (λ () (sync! app5)))
+        (check-equal? (found "n-native/lib.txt") "n two")
+        (app5-info! '("o-lib"))
+        (logged (λ () (sync! app5)))
+        (check-equal? (found "n-native/lib.txt") "#f"))
 
       (test-case "a failed get leaves info.rkt and info.sum as they were"
         (define app4 (build-path W "app4"))
